@@ -1,0 +1,202 @@
+defmodule SSHClient do
+  @moduledoc """
+  An SSH client over Erlang's `:ssh` that accepts only pinned host keys.
+
+  A target with no pinned key, or a server presenting another key, is
+  refused. See `SSHClient.Transport` for every option.
+  """
+  @behaviour SSHClient.Transport
+
+  alias SSHClient.{HostKey, KeyCallback}
+
+  @connect_timeout 10_000
+  @keepalive 15_000
+  @default_exec_timeout 15_000
+
+  @doc "Opens a connection. See `c:SSHClient.Transport.connect/2`."
+  @impl true
+  def connect(%{host: host, port: port, user: user} = target, opts) do
+    key = Keyword.fetch!(opts, :key)
+
+    with {:ok, host_key} <- pinned_key(target),
+         {:ok, user_key} <- KeyCallback.load_private_key(key) do
+      ssh_opts = [
+        user: String.to_charlist(user),
+        user_interaction: false,
+        silently_accept_hosts: false,
+        save_accepted_host: false,
+        quiet_mode: true,
+        auth_methods: ~c"publickey",
+        connect_timeout: Keyword.get(opts, :connect_timeout, @connect_timeout),
+        # Ask for the pinned key's algorithm first, so the server presents it.
+        modify_algorithms: [prepend: [public_key: HostKey.algorithms(host_key)]],
+        # The key is in a fun so that it can't be printed with the options.
+        key_cb: {KeyCallback, host_key: host_key, user_key: fn -> user_key end}
+      ]
+
+      keepalive = keepalive(Keyword.get(opts, :keepalive, @keepalive))
+      :ssh.connect(String.to_charlist(host), port, ssh_opts ++ keepalive)
+    end
+  end
+
+  defp pinned_key(target) do
+    with :error <- HostKey.decode(target[:host_key]), do: {:error, :no_host_key}
+  end
+
+  defp keepalive(:infinity), do: []
+
+  # `:ssh` has its own keepalive from 6.0 (OTP 29).
+  defp keepalive(interval) do
+    Application.load(:ssh)
+    {major, _} = :ssh |> Application.spec(:vsn) |> to_string() |> Integer.parse()
+
+    if major >= 6,
+      do: [alive: %{count_max: 3, interval: interval}],
+      else: [keepalive: true]
+  end
+
+  @doc "Runs a command. See `c:SSHClient.Transport.exec/3`."
+  @impl true
+  def exec(conn, command, opts \\ []) when is_binary(command) do
+    timeout = Keyword.get(opts, :timeout, @default_exec_timeout)
+
+    deadline =
+      if timeout == :infinity, do: nil, else: System.monotonic_time(:millisecond) + timeout
+
+    setup_timeout = if timeout == :infinity, do: @default_exec_timeout, else: timeout
+
+    # A connection that crashes doesn't close its channels, so watch it too.
+    monitor = Process.monitor(conn)
+
+    try do
+      with {:ok, channel} <- :ssh_connection.session_channel(conn, setup_timeout) do
+        result =
+          with :ok <- start_command(conn, channel, command, opts, setup_timeout) do
+            collect(conn, channel, deadline, %{
+              status: nil,
+              stdout: [],
+              stderr: [],
+              on_output: Keyword.get(opts, :on_output, fn _ -> :ok end),
+              collect?: Keyword.get(opts, :collect, true),
+              cancel: Keyword.get(opts, :cancel),
+              monitor: monitor
+            })
+          end
+
+        with {:error, _} <- result, do: abandon(conn, channel)
+        result
+      end
+    after
+      Process.demonitor(monitor, [:flush])
+    end
+  end
+
+  @doc "Starts an interactive session. See `c:SSHClient.Transport.open_terminal/3`."
+  @impl true
+  def open_terminal(conn, command, opts), do: SSHClient.Terminal.start(conn, command, opts)
+
+  @doc "Closes the connection."
+  @impl true
+  def close(conn) do
+    :ssh.close(conn)
+    :ok
+  end
+
+  defp start_command(conn, channel, command, opts, timeout) do
+    with :ok <- maybe_pty(conn, channel, Keyword.get(opts, :pty, false), timeout),
+         :success <- :ssh_connection.exec(conn, channel, String.to_charlist(command), timeout),
+         :ok <- send_stdin(conn, channel, Keyword.get(opts, :stdin), timeout) do
+      :ok
+    else
+      :failure -> {:error, :exec_failed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Closes the channel and drops what it already sent. Doesn't wait for the
+  # server's reply, which may never come.
+  defp abandon(conn, channel) do
+    :ssh_connection.close(conn, channel)
+    flush(conn, channel)
+  end
+
+  defp flush(conn, channel) do
+    receive do
+      {:ssh_cm, ^conn, msg} when elem(msg, 1) == channel -> flush(conn, channel)
+    after
+      0 -> :ok
+    end
+  end
+
+  # A pty makes the remote side hang up (SIGHUP) the command when the channel
+  # closes, so following commands (`tail -f`) don't outlive a cancel.
+  defp maybe_pty(_conn, _channel, false, _timeout), do: :ok
+
+  defp maybe_pty(conn, channel, true, timeout) do
+    pty = [term: ~c"dumb", width: 500, height: 40]
+
+    case :ssh_connection.ptty_alloc(conn, channel, pty, timeout) do
+      :success -> :ok
+      other -> {:error, {:pty_failed, other}}
+    end
+  end
+
+  defp send_stdin(conn, channel, stdin, timeout) do
+    with :ok <- if(stdin, do: :ssh_connection.send(conn, channel, stdin, timeout), else: :ok) do
+      :ssh_connection.send_eof(conn, channel)
+    end
+  end
+
+  defp collect(conn, channel, deadline, %{cancel: cancel, monitor: monitor} = acc) do
+    remaining =
+      if deadline, do: max(deadline - System.monotonic_time(:millisecond), 0), else: :infinity
+
+    receive do
+      {:cancel, ^cancel} when is_reference(cancel) ->
+        {:error, :cancelled}
+
+      {:DOWN, ^cancel, :process, _, _} when is_reference(cancel) ->
+        {:error, :cancelled}
+
+      {:DOWN, ^monitor, :process, _, _} ->
+        {:error, :closed}
+
+      {:ssh_cm, ^conn, {:data, ^channel, type, data}} ->
+        :ssh_connection.adjust_window(conn, channel, byte_size(data))
+        stream = if type == 1, do: :stderr, else: :stdout
+        acc.on_output.({stream, data})
+
+        acc =
+          if stream == :stderr or acc.collect?,
+            do: Map.update!(acc, stream, &[data | &1]),
+            else: acc
+
+        collect(conn, channel, deadline, acc)
+
+      {:ssh_cm, ^conn, {:exit_status, ^channel, status}} ->
+        collect(conn, channel, deadline, %{acc | status: status})
+
+      {:ssh_cm, ^conn, {:exit_signal, ^channel, signal, _msg, _lang}} ->
+        collect(conn, channel, deadline, %{acc | status: {:signal, signal}})
+
+      {:ssh_cm, ^conn, {:eof, ^channel}} ->
+        collect(conn, channel, deadline, acc)
+
+      {:ssh_cm, ^conn, {:closed, ^channel}} ->
+        finish(acc)
+    after
+      remaining -> {:error, :timeout}
+    end
+  end
+
+  defp finish(%{status: status} = acc) when is_integer(status) do
+    {:ok,
+     %{
+       status: status,
+       stdout: acc.stdout |> Enum.reverse() |> IO.iodata_to_binary(),
+       stderr: acc.stderr |> Enum.reverse() |> IO.iodata_to_binary()
+     }}
+  end
+
+  defp finish(%{status: other}), do: {:error, {:no_exit_status, other}}
+end
