@@ -23,7 +23,13 @@ defmodule SSHClient.Transport do
     * `:connect_timeout` - milliseconds (default 10_000)
     * `:keepalive` - milliseconds without traffic before checking that the
       server is still there (default 15_000), or `:infinity` to never check.
-      Before OTP 29 any interval just turns on TCP keepalive.
+      Before OTP 29 any interval just turns on TCP keepalive; tune it with
+      `:socket_options`.
+    * `:socket_options` - TCP socket options, as for `:gen_tcp.connect/3`,
+      such as `[{:raw, 6, 4, <<60::native-32>>}]` (`TCP_KEEPIDLE` on Linux).
+      Allowed: `:raw`, `:keepalive`, `:nodelay`, `:ip`, `:ifaddr`, `:sndbuf`,
+      `:recbuf`, `:tos`, `:tclass`, `:priority`, `:bind_to_device`, `:linger`,
+      `:inet` and `:inet6`.
 
   Raises `ArgumentError` for an unknown option.
   """

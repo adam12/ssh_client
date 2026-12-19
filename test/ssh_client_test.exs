@@ -203,6 +203,34 @@ defmodule SSHClientTest do
     end
   end
 
+  test "applies socket options and refuses anything else", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, Keyword.put(opts, :socket_options, tos: 16))
+    assert {:ok, [tos: 16]} = :ssh.get_sock_opts(conn, [:tos])
+    SSHClient.close(conn)
+
+    {:ok, conn} = SSHClient.connect(@host, opts)
+    assert {:ok, [tos: 0]} = :ssh.get_sock_opts(conn, [:tos])
+    SSHClient.close(conn)
+
+    # An :ssh option smuggled in here could turn off the host key check.
+    assert_raise ArgumentError, ~r/silently_accept_hosts/, fn ->
+      SSHClient.connect(@host, Keyword.put(opts, :socket_options, silently_accept_hosts: true))
+    end
+  end
+
+  test "derives the public key line from a private key", %{daemon: daemon} do
+    {:ok, line} = SSHClient.public_key({:path, daemon.key_path})
+
+    [expected | _] =
+      (daemon.key_path <> ".pub")
+      |> File.read!()
+      |> String.split(" ", parts: 3)
+      |> then(&[Enum.take(&1, 2) |> Enum.join(" ")])
+
+    assert line == expected
+    assert {:error, :no_private_key} = SSHClient.public_key({:pem, "not a key"})
+  end
+
   test "refuses a client key the server doesn't accept", %{opts: opts, tmp_dir: dir} do
     key = Path.join(dir, "stranger")
     {_, 0} = System.cmd("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key])

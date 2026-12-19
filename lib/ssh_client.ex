@@ -38,11 +38,44 @@ defmodule SSHClient do
       ssh_opts = ssh_opts ++ prefer_algorithms(host_key)
 
       keepalive = keepalive(opts[:keepalive])
-      :ssh.connect(String.to_charlist(host), opts[:port], ssh_opts ++ keepalive)
+      socket_opts = socket_options!(opts[:socket_options])
+      :ssh.connect(String.to_charlist(host), opts[:port], ssh_opts ++ keepalive ++ socket_opts)
     end
   end
 
-  @connect_opts [:user, :host_key, :key, :port, :connect_timeout, :keepalive]
+  @doc """
+  The public key of a private key, as an OpenSSH line (`ssh-ed25519 AAAA...`),
+  for adding to a server's `authorized_keys`.
+
+  `key` is `{:path, path}` or `{:pem, contents}`, as for `connect/2`.
+  """
+  @spec public_key({:path, Path.t()} | {:pem, binary()}) :: {:ok, String.t()} | {:error, term()}
+  def public_key(key) do
+    with {:ok, private} <- KeyCallback.load_private_key(key) do
+      {:ok, HostKey.encode(:ssh_file.extract_public_key(private))}
+    end
+  end
+
+  @connect_opts [:user, :host_key, :key, :port, :connect_timeout, :keepalive, :socket_options]
+
+  # Only socket options, so that `:socket_options` can't change how the
+  # host key is checked: `:ssh.connect/3` takes both kinds in one list.
+  @socket_opts [:raw, :keepalive, :nodelay, :ip, :ifaddr, :sndbuf, :recbuf, :tos, :tclass] ++
+                 [:priority, :bind_to_device, :linger]
+
+  defp socket_options!(nil), do: []
+
+  defp socket_options!(opts) when is_list(opts) do
+    for opt <- opts do
+      name = if is_tuple(opt), do: elem(opt, 0), else: opt
+
+      unless name in @socket_opts or opt in [:inet, :inet6] do
+        raise ArgumentError, "unsupported socket option #{inspect(name)}"
+      end
+
+      opt
+    end
+  end
 
   # Errors name keys only: Keyword.validate!/fetch! would print the values,
   # which can include the private key.
