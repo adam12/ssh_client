@@ -1,9 +1,10 @@
 defmodule SSHClient do
   @moduledoc """
-  An SSH client over Erlang's `:ssh` that accepts only pinned host keys.
+  An SSH client over Erlang's `:ssh`.
 
-  A target with no pinned key, or a server presenting another key, is
-  refused. See `SSHClient.Transport` for every option.
+  Each connection pins the server's host key, and a server presenting another
+  key is refused. `host_key: :any` accepts any key instead. See
+  `c:SSHClient.Transport.connect/2` for every option.
   """
   @behaviour SSHClient.Transport
 
@@ -15,10 +16,21 @@ defmodule SSHClient do
 
   @doc "Opens a connection. See `c:SSHClient.Transport.connect/2`."
   @impl true
-  def connect(%{host: host, port: port, user: user} = target, opts) do
+  def connect(host, opts) do
+    opts =
+      Keyword.validate!(opts, [
+        :user,
+        :host_key,
+        :key,
+        port: 22,
+        connect_timeout: @connect_timeout,
+        keepalive: @keepalive
+      ])
+
+    user = Keyword.fetch!(opts, :user)
     key = Keyword.fetch!(opts, :key)
 
-    with {:ok, host_key} <- pinned_key(target),
+    with {:ok, host_key} <- pinned_key(opts[:host_key]),
          {:ok, user_key} <- KeyCallback.load_private_key(key) do
       ssh_opts = [
         user: String.to_charlist(user),
@@ -27,21 +39,29 @@ defmodule SSHClient do
         save_accepted_host: false,
         quiet_mode: true,
         auth_methods: ~c"publickey",
-        connect_timeout: Keyword.get(opts, :connect_timeout, @connect_timeout),
-        # Ask for the pinned key's algorithm first, so the server presents it.
-        modify_algorithms: [prepend: [public_key: HostKey.algorithms(host_key)]],
+        connect_timeout: opts[:connect_timeout],
         # The key is in a fun so that it can't be printed with the options.
         key_cb: {KeyCallback, host_key: host_key, user_key: fn -> user_key end}
       ]
 
-      keepalive = keepalive(Keyword.get(opts, :keepalive, @keepalive))
-      :ssh.connect(String.to_charlist(host), port, ssh_opts ++ keepalive)
+      ssh_opts = ssh_opts ++ prefer_algorithms(host_key)
+
+      keepalive = keepalive(opts[:keepalive])
+      :ssh.connect(String.to_charlist(host), opts[:port], ssh_opts ++ keepalive)
     end
   end
 
-  defp pinned_key(target) do
-    with :error <- HostKey.decode(target[:host_key]), do: {:error, :no_host_key}
+  defp pinned_key(:any), do: {:ok, :any}
+
+  defp pinned_key(host_key) do
+    with :error <- HostKey.decode(host_key), do: {:error, :no_host_key}
   end
+
+  defp prefer_algorithms(:any), do: []
+
+  # Ask for the pinned key's algorithm first, so the server presents it.
+  defp prefer_algorithms(host_key),
+    do: [modify_algorithms: [prepend: [public_key: HostKey.algorithms(host_key)]]]
 
   defp keepalive(:infinity), do: []
 

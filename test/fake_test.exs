@@ -17,7 +17,7 @@ defmodule SSHClient.FakeTest do
       _, _ -> :unscripted
     end)
 
-    {:ok, conn} = Fake.connect(%{host: "a.test"}, [])
+    {:ok, conn} = Fake.connect("a.test", [])
     me = self()
 
     assert {:ok, %{status: 0, stdout: "up 1 day"}} =
@@ -33,20 +33,20 @@ defmodule SSHClient.FakeTest do
   end
 
   test "an unreachable host drops its connections and refuses new ones" do
-    {:ok, conn} = Fake.connect(%{host: "b.test"}, [])
+    {:ok, conn} = Fake.connect("b.test", [])
     ref = Process.monitor(conn)
     Fake.set_reachable("b.test", false)
 
     assert_receive {:DOWN, ^ref, _, _, _}
     assert {:error, :closed} = Fake.exec(conn, "'true'")
-    assert {:error, :econnrefused} = Fake.connect(%{host: "b.test"}, [])
+    assert {:error, :econnrefused} = Fake.connect("b.test", [])
 
     Fake.set_reachable("b.test", true)
-    assert {:ok, _} = Fake.connect(%{host: "b.test"}, [])
+    assert {:ok, _} = Fake.connect("b.test", [])
   end
 
   test "a terminal echoes input and closes on exit" do
-    {:ok, conn} = Fake.connect(%{host: "c.test"}, [])
+    {:ok, conn} = Fake.connect("c.test", [])
     {:ok, term} = Fake.open_terminal(conn, "'sh'", owner: self())
 
     send(term, {:input, "ls"})

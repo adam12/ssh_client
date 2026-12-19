@@ -1,7 +1,8 @@
 defmodule SSHClient.KeyCallback do
   @moduledoc false
   # `:ssh_client_key_api` callback: offers the client key it was given and
-  # accepts only the pinned host key. Never adds host keys.
+  # accepts only the pinned host key, or any key when it is `:any`. Never adds
+  # host keys.
   @behaviour :ssh_client_key_api
 
   @ed25519 {1, 3, 101, 112}
@@ -13,8 +14,12 @@ defmodule SSHClient.KeyCallback do
   @rsa_algs [:"rsa-sha2-512", :"rsa-sha2-256", :"ssh-rsa"]
 
   @impl true
-  def is_host_key(key, _host, _port, _alg, opts),
-    do: key == opts |> private() |> Keyword.fetch!(:host_key)
+  def is_host_key(key, _host, _port, _alg, opts) do
+    case opts |> private() |> Keyword.fetch!(:host_key) do
+      :any -> true
+      pinned -> key == pinned
+    end
+  end
 
   @impl true
   def add_host_key(_host, _port, _key, _opts), do: {:error, :unknown_host_key}

@@ -75,7 +75,7 @@ defmodule SSHClient.Fake do
 
   @doc "Runs `args` on `host` as if over a connection (for setting up test state)."
   def exec_on(host, args) do
-    {:ok, pid} = connect(%{host: host}, [])
+    {:ok, pid} = connect(host, [])
     result = exec(pid, SSHClient.Shell.command(args))
     close(pid)
     result
@@ -95,7 +95,7 @@ defmodule SSHClient.Fake do
   end
 
   @impl SSHClient.Transport
-  def connect(%{host: host}, _opts) do
+  def connect(host, _opts) do
     case :ets.lookup(@table, {:connect_delay, host}) do
       [{_, ms}] -> Process.sleep(ms)
       [] -> :ok

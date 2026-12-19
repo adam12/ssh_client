@@ -7,22 +7,24 @@ defmodule SSHClientTest do
 
   @moduletag :tmp_dir
 
+  @host "127.0.0.1"
+
   setup %{tmp_dir: dir} do
     daemon = TestDaemon.start!(dir)
     on_exit(fn -> TestDaemon.stop(daemon) end)
 
-    target = %{
-      host: "127.0.0.1",
+    opts = [
       port: daemon.port,
       user: "deploy",
-      host_key: daemon.host_keys.ed25519
-    }
+      host_key: daemon.host_keys.ed25519,
+      key: {:path, daemon.key_path}
+    ]
 
-    %{daemon: daemon, target: target, opts: [key: {:path, daemon.key_path}]}
+    %{daemon: daemon, opts: opts}
   end
 
-  test "connects with the configured key and runs quoted commands", %{target: target, opts: opts} do
-    {:ok, conn} = SSHClient.connect(target, opts)
+  test "connects with the configured key and runs quoted commands", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
     hostile = ["it's", "$(id)", "`id`", "a b;c", "$HOME"]
     me = self()
 
@@ -40,8 +42,8 @@ defmodule SSHClientTest do
     assert :ok = SSHClient.close(conn)
   end
 
-  test "with collect: false, streams stdout without keeping it", %{target: target, opts: opts} do
-    {:ok, conn} = SSHClient.connect(target, opts)
+  test "with collect: false, streams stdout without keeping it", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
     me = self()
 
     assert {:ok, %{status: 0, stdout: ""}} =
@@ -54,10 +56,9 @@ defmodule SSHClientTest do
   end
 
   test "a following command stops when cancelled or when its watcher goes away", %{
-    target: target,
     opts: opts
   } do
-    {:ok, conn} = SSHClient.connect(target, opts)
+    {:ok, conn} = SSHClient.connect(@host, opts)
     me = self()
 
     task =
@@ -87,8 +88,8 @@ defmodule SSHClientTest do
     assert {:error, :cancelled} = Task.await(task, 2_000)
   end
 
-  test "can run a command on a pseudo-terminal", %{target: target, opts: opts} do
-    {:ok, conn} = SSHClient.connect(target, opts)
+  test "can run a command on a pseudo-terminal", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
 
     assert {:ok, %{status: 0, stdout: out}} =
              SSHClient.exec(conn, Shell.command(["printf", "ok"]), pty: true)
@@ -97,10 +98,9 @@ defmodule SSHClientTest do
   end
 
   test "a terminal relays output, takes resizes and reports the exit", %{
-    target: target,
     opts: opts
   } do
-    {:ok, conn} = SSHClient.connect(target, opts)
+    {:ok, conn} = SSHClient.connect(@host, opts)
     me = self()
 
     assert {:ok, term} =
@@ -131,8 +131,8 @@ defmodule SSHClientTest do
     end
   end
 
-  test "a terminal closes when its owner goes away", %{target: target, opts: opts} do
-    {:ok, conn} = SSHClient.connect(target, opts)
+  test "a terminal closes when its owner goes away", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
     me = self()
 
     owner =
@@ -154,68 +154,89 @@ defmodule SSHClientTest do
     assert_receive {:DOWN, ^ref, :process, ^term, _}
   end
 
-  test "times out a command that runs too long", %{target: target, opts: opts} do
-    {:ok, conn} = SSHClient.connect(target, opts)
+  test "times out a command that runs too long", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
     assert {:error, :timeout} = SSHClient.exec(conn, Shell.command(["sleep", "2"]), timeout: 100)
   end
 
   test "connects when the pinned key is RSA though the server also has Ed25519", %{
     daemon: daemon,
-    target: target,
     opts: opts
   } do
     # Ed25519 is the default first choice, so this only passes if SSHClient
     # asks for the pinned key's algorithm.
-    assert {:ok, conn} = SSHClient.connect(%{target | host_key: daemon.host_keys.rsa}, opts)
+    assert {:ok, conn} =
+             SSHClient.connect(@host, Keyword.put(opts, :host_key, daemon.host_keys.rsa))
+
     assert {:ok, %{status: 0}} = SSHClient.exec(conn, Shell.command(["true"]))
   end
 
-  test "refuses a host presenting a key other than the pinned one", %{target: target, opts: opts} do
+  test "refuses a host presenting a key other than the pinned one", %{opts: opts} do
     other = :public_key.generate_key({:namedCurve, :ed25519})
     stranger = HostKey.encode(:ssh_file.extract_public_key(other))
 
-    assert {:error, _} = SSHClient.connect(%{target | host_key: stranger}, opts)
+    assert {:error, _} = SSHClient.connect(@host, Keyword.put(opts, :host_key, stranger))
   end
 
-  test "refuses to connect without a pinned host key", %{target: target, opts: opts} do
-    assert {:error, :no_host_key} = SSHClient.connect(%{target | host_key: nil}, opts)
-    assert {:error, :no_host_key} = SSHClient.connect(%{target | host_key: "not a key"}, opts)
+  test "with host_key: :any, connects whatever key the server presents", %{
+    opts: opts
+  } do
+    assert {:ok, conn} = SSHClient.connect(@host, Keyword.put(opts, :host_key, :any))
+    assert {:ok, %{status: 0}} = SSHClient.exec(conn, "true")
+    SSHClient.close(conn)
   end
 
-  test "refuses a client key the server doesn't accept", %{target: target, tmp_dir: dir} do
+  test "refuses to connect without a pinned host key", %{opts: opts} do
+    assert {:error, :no_host_key} = SSHClient.connect(@host, Keyword.delete(opts, :host_key))
+
+    assert {:error, :no_host_key} =
+             SSHClient.connect(@host, Keyword.put(opts, :host_key, "not a key"))
+  end
+
+  test "raises on an unknown option", %{opts: opts} do
+    assert_raise ArgumentError, ~r/hostkey/, fn ->
+      SSHClient.connect(@host, Keyword.put(opts, :hostkey, :any))
+    end
+  end
+
+  test "refuses a client key the server doesn't accept", %{opts: opts, tmp_dir: dir} do
     key = Path.join(dir, "stranger")
     {_, 0} = System.cmd("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key])
 
-    assert {:error, _} = SSHClient.connect(target, key: {:path, key})
+    assert {:error, _} = SSHClient.connect(@host, Keyword.put(opts, :key, {:path, key}))
   end
 
-  test "connects with the key's contents instead of a path", %{target: target, daemon: daemon} do
+  test "connects with the key's contents instead of a path", %{daemon: daemon, opts: opts} do
     pem = File.read!(daemon.key_path)
-    assert {:ok, conn} = SSHClient.connect(target, key: {:pem, pem})
+    assert {:ok, conn} = SSHClient.connect(@host, Keyword.put(opts, :key, {:pem, pem}))
     assert {:ok, %{status: 0}} = SSHClient.exec(conn, Shell.command(["true"]))
   end
 
-  test "reports a missing, malformed or passphrase-protected key", %{target: target, tmp_dir: dir} do
+  test "reports a missing, malformed or passphrase-protected key", %{opts: opts, tmp_dir: dir} do
     locked = Path.join(dir, "locked")
     {_, 0} = System.cmd("ssh-keygen", ["-q", "-t", "ed25519", "-N", "secret", "-f", locked])
 
-    assert {:error, :enoent} = SSHClient.connect(target, key: {:path, Path.join(dir, "missing")})
-    assert {:error, :no_private_key} = SSHClient.connect(target, key: {:pem, "not a key"})
-    assert {:error, :no_private_key} = SSHClient.connect(target, key: {:path, locked})
+    assert {:error, :enoent} =
+             SSHClient.connect(@host, Keyword.put(opts, :key, {:path, Path.join(dir, "missing")}))
+
+    assert {:error, :no_private_key} =
+             SSHClient.connect(@host, Keyword.put(opts, :key, {:pem, "not a key"}))
+
+    assert {:error, :no_private_key} =
+             SSHClient.connect(@host, Keyword.put(opts, :key, {:path, locked}))
   end
 
-  test "sends non-ASCII arguments intact", %{target: target, opts: opts} do
-    {:ok, conn} = SSHClient.connect(target, opts)
+  test "sends non-ASCII arguments intact", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
 
     assert {:ok, %{stdout: "héllo ☃"}} =
              SSHClient.exec(conn, Shell.command(["printf", "%s", "héllo ☃"]))
   end
 
   test "a connection stays usable after a command times out", %{
-    target: target,
     opts: opts
   } do
-    {:ok, conn} = SSHClient.connect(target, opts)
+    {:ok, conn} = SSHClient.connect(@host, opts)
     assert {:error, :timeout} = SSHClient.exec(conn, Shell.command(["sleep", "1"]), timeout: 100)
 
     assert {:ok, %{status: 0, stdout: "ok"}} =
@@ -223,10 +244,9 @@ defmodule SSHClientTest do
   end
 
   test "an endless command and a terminal end when the connection crashes", %{
-    target: target,
     opts: opts
   } do
-    {:ok, conn} = SSHClient.connect(target, opts)
+    {:ok, conn} = SSHClient.connect(@host, opts)
     sleep = Shell.command(["sleep", "30"])
     {:ok, term} = SSHClient.open_terminal(conn, sleep, owner: self())
     task = Task.async(fn -> SSHClient.exec(conn, sleep, timeout: :infinity) end)
@@ -240,9 +260,9 @@ defmodule SSHClientTest do
   end
 
   if System.otp_release() |> String.to_integer() >= 29 do
-    test "notices a server that goes silent", %{target: target, opts: opts} do
-      {port, proxy} = start_proxy(target.port)
-      {:ok, conn} = SSHClient.connect(%{target | port: port}, [keepalive: 100] ++ opts)
+    test "notices a server that goes silent", %{opts: opts} do
+      {port, proxy} = start_proxy(opts[:port])
+      {:ok, conn} = SSHClient.connect(@host, Keyword.merge(opts, port: port, keepalive: 100))
       ref = Process.monitor(conn)
 
       # An idle connection to a live server stays up.

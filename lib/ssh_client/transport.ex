@@ -7,28 +7,27 @@ defmodule SSHClient.Transport do
   connection at once.
   """
 
-  @typedoc "Where to connect. `host_key` is the pinned OpenSSH public key line."
-  @type target :: %{
-          required(:host) => String.t(),
-          required(:port) => :inet.port_number(),
-          required(:user) => String.t(),
-          required(:host_key) => String.t() | nil,
-          optional(atom()) => term()
-        }
   @type result :: %{status: non_neg_integer(), stdout: binary(), stderr: binary()}
 
   @doc """
-  Opens a connection to `target`.
+  Opens a connection to `host`.
 
   Options:
+    * `:user` (required) - the user to log in as
+    * `:host_key` (required) - the server's OpenSSH public key line, such as
+      `"ssh-ed25519 AAAA..."`, or `:any` to accept whatever key the server
+      presents. A missing or unreadable key returns `{:error, :no_host_key}`.
     * `:key` (required) - the client's private key, `{:path, path}` or
       `{:pem, contents}`, in OpenSSH or PEM format
+    * `:port` - default 22
     * `:connect_timeout` - milliseconds (default 10_000)
     * `:keepalive` - milliseconds without traffic before checking that the
       server is still there (default 15_000), or `:infinity` to never check.
       Before OTP 29 any interval just turns on TCP keepalive.
+
+  Raises `ArgumentError` for an unknown option.
   """
-  @callback connect(target(), keyword()) :: {:ok, pid()} | {:error, term()}
+  @callback connect(host :: String.t(), keyword()) :: {:ok, pid()} | {:error, term()}
 
   @doc """
   Runs an already-quoted command (see `SSHClient.Shell`) and waits for it to finish.

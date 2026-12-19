@@ -30,7 +30,7 @@ defmodule SSHClient.MixProject do
 
   defp package do
     [
-      description: "An SSH client with pinned host keys, safe quoting and a test fake.",
+      description: "An SSH client with host key pinning, safe quoting and a test fake.",
       maintainers: ["Adam Daniels"],
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}

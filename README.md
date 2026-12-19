@@ -4,7 +4,7 @@ An SSH client for Elixir, built on Erlang's `:ssh`, for apps that run
 commands on servers they manage.
 
 - **Pinned host keys.** You give each server's public key, and SSHClient refuses
-  any other. There is no option to accept unknown hosts.
+  any other. Set `host_key: :any` to skip the check.
 - **Safe quoting.** `SSHClient.Shell` builds commands from argument lists.
 - **Streaming, stdin, deadlines and cancellation** for commands, and
   interactive terminals.
@@ -24,21 +24,24 @@ SSHClient isn't on Hex yet. Until it is, use a path or Git dependency:
 ## Usage
 
 ```elixir
-target = %{
-  host: "web-1.example.com",
-  port: 22,
-  user: "deploy",
-  # From /etc/ssh/ssh_host_ed25519_key.pub on the server itself
-  host_key: "ssh-ed25519 AAAA..."
-}
-
-{:ok, conn} = SSHClient.connect(target, key: {:path, "/run/secrets/id_ed25519"})
+{:ok, conn} =
+  SSHClient.connect("web-1.example.com",
+    user: "deploy",
+    # From /etc/ssh/ssh_host_ed25519_key.pub on the server itself
+    host_key: "ssh-ed25519 AAAA...",
+    key: {:path, "/run/secrets/id_ed25519"}
+  )
 
 command = SSHClient.Shell.command(["docker", "ps", "--format", "{{json .}}"])
 {:ok, %{status: 0, stdout: out}} = SSHClient.exec(conn, command)
 
 :ok = SSHClient.close(conn)
 ```
+
+`host_key: :any` accepts whatever key the server presents. Anyone who can
+intercept the connection can then pose as the server, so use it only where
+that doesn't matter, such as a throwaway VM. Leaving out `host_key` returns
+`{:error, :no_host_key}`.
 
 Use `key: {:pem, contents}` if the key isn't in a file. Keys protected by a
 passphrase aren't supported, nor are PEM ECDSA keys with explicit curve
