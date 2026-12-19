@@ -275,6 +275,41 @@ defmodule SSHClientTest do
              SSHClient.exec(conn, Shell.command(["printf", "%s", "héllo ☃"]))
   end
 
+  test "idle_timeout restarts with each output and fires on silence", %{opts: opts} do
+    # The test daemon sends output only when a command ends, so output is
+    # simulated here: messages for the command's channel (the first on a new
+    # connection is 0) arrive every 150 ms while it sleeps for 1 s.
+    {:ok, conn} = SSHClient.connect(@host, opts)
+    test = self()
+
+    spawn_link(fn ->
+      for _ <- 1..8 do
+        Process.sleep(150)
+        send(test, {:ssh_cm, conn, {:data, 0, 0, "."}})
+      end
+    end)
+
+    assert {:ok, %{status: 0, stdout: "." <> _}} =
+             SSHClient.exec(conn, "sleep 1", timeout: :infinity, idle_timeout: 400)
+
+    # With no output, the same limit stops the command.
+    {:ok, conn} = SSHClient.connect(@host, opts)
+
+    assert {:error, :timeout} =
+             SSHClient.exec(conn, "sleep 1", timeout: :infinity, idle_timeout: 400)
+
+    # The total deadline still applies.
+    {:ok, conn} = SSHClient.connect(@host, opts)
+    assert {:error, :timeout} = SSHClient.exec(conn, "sleep 1", timeout: 300, idle_timeout: 5_000)
+  end
+
+  test "reports a channel that can't be opened as channel_failed", %{opts: opts} do
+    {:ok, conn} = SSHClient.connect(@host, opts)
+    SSHClient.close(conn)
+
+    assert {:error, {:channel_failed, _}} = SSHClient.exec(conn, "true")
+  end
+
   test "a connection stays usable after a command times out", %{
     opts: opts
   } do

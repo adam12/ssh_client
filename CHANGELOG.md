@@ -3,6 +3,13 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and versions follow [calendar versioning](https://calver.org/) as `YYYY.M.MICRO`.
 
+## unreleased
+
+- `exec/3` takes `:idle_timeout`, which gives up after that long without
+  output, for long commands that print progress.
+- `exec/3` returns `{:error, {:channel_failed, reason}}` when no channel could
+  be opened, so callers know nothing ran and can retry.
+
 ## 2026.12.1 (2026-12-19)
 
 - `connect/2` takes `:socket_options`, for example to tune TCP keepalive

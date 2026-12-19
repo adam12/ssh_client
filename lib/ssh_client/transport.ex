@@ -38,7 +38,10 @@ defmodule SSHClient.Transport do
   @doc """
   Runs an already-quoted command (see `SSHClient.Shell`) and waits for it to finish.
 
-  Returns `{:error, :closed}` if the connection is lost meanwhile.
+  Returns `{:error, :closed}` if the connection is lost meanwhile, and
+  `{:error, {:channel_failed, reason}}` if no channel could be opened (the
+  connection is dead or unresponsive). Nothing ran in that case, so it is safe
+  to retry on a new connection.
 
   After a timeout or cancel, the server's last `{:ssh_cm, conn, _}` messages
   can still reach the calling process. A long-lived caller, such as a
@@ -47,6 +50,9 @@ defmodule SSHClient.Transport do
   Options:
     * `:timeout` - milliseconds to wait for the command to finish (default
       15_000), or `:infinity` for commands that follow output
+    * `:idle_timeout` - milliseconds without any output before giving up
+      (default `:infinity`). Use it with `timeout: :infinity` for long
+      commands that print progress. Either limit returns `{:error, :timeout}`.
     * `:cancel` - a reference: the command is stopped (its channel closed) and
       `{:error, :cancelled}` returned when the calling process receives
       `{:cancel, ref}`, or `{:DOWN, ref, ...}` if `ref` is a monitor

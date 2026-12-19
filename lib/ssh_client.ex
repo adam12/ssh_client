@@ -124,13 +124,20 @@ defmodule SSHClient do
     deadline =
       if timeout == :infinity, do: nil, else: System.monotonic_time(:millisecond) + timeout
 
-    setup_timeout = if timeout == :infinity, do: @default_exec_timeout, else: timeout
+    idle_timeout = Keyword.get(opts, :idle_timeout, :infinity)
+
+    setup_timeout =
+      cond do
+        timeout != :infinity -> timeout
+        idle_timeout != :infinity -> idle_timeout
+        true -> @default_exec_timeout
+      end
 
     # A connection that crashes doesn't close its channels, so watch it too.
     monitor = Process.monitor(conn)
 
     try do
-      with {:ok, channel} <- :ssh_connection.session_channel(conn, setup_timeout) do
+      with {:ok, channel} <- open_channel(conn, setup_timeout) do
         result =
           with :ok <- start_command(conn, channel, command, opts, setup_timeout) do
             collect(conn, channel, deadline, %{
@@ -140,7 +147,8 @@ defmodule SSHClient do
               on_output: Keyword.get(opts, :on_output, fn _ -> :ok end),
               collect?: Keyword.get(opts, :collect, true),
               cancel: Keyword.get(opts, :cancel),
-              monitor: monitor
+              monitor: monitor,
+              idle_timeout: idle_timeout
             })
           end
 
@@ -161,6 +169,12 @@ defmodule SSHClient do
   def close(conn) do
     :ssh.close(conn)
     :ok
+  end
+
+  # Nothing has run on the server if this fails, so callers may retry.
+  defp open_channel(conn, timeout) do
+    with {:error, reason} <- :ssh_connection.session_channel(conn, timeout),
+         do: {:error, {:channel_failed, reason}}
   end
 
   defp start_command(conn, channel, command, opts, timeout) do
@@ -248,6 +262,9 @@ defmodule SSHClient do
     remaining =
       if deadline, do: max(deadline - System.monotonic_time(:millisecond), 0), else: :infinity
 
+    # Each message from the channel restarts the idle timer.
+    wait = min_timeout(remaining, acc.idle_timeout)
+
     receive do
       {:cancel, ^cancel} when is_reference(cancel) ->
         {:error, :cancelled}
@@ -282,9 +299,13 @@ defmodule SSHClient do
       {:ssh_cm, ^conn, {:closed, ^channel}} ->
         finish(acc)
     after
-      remaining -> {:error, :timeout}
+      wait -> {:error, :timeout}
     end
   end
+
+  defp min_timeout(:infinity, b), do: b
+  defp min_timeout(a, :infinity), do: a
+  defp min_timeout(a, b), do: min(a, b)
 
   defp finish(%{status: status} = acc) when is_integer(status) do
     {:ok,
