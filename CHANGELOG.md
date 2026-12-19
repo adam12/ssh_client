@@ -3,7 +3,7 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and versions follow [calendar versioning](https://calver.org/) as `YYYY.M.MICRO`.
 
-## unreleased
+## 2026.12.1 (2026-12-19)
 
 - `connect/2` takes `:socket_options`, for example to tune TCP keepalive
   before OTP 29.
