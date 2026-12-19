@@ -230,6 +230,16 @@ defmodule SSHClientTest do
              SSHClient.connect(@host, Keyword.put(opts, :key, {:path, locked}))
   end
 
+  test "stops the command when the stdin stream fails", %{opts: opts} do
+    bad = Stream.concat(["partial"], Stream.map([1], fn _ -> raise "corrupt gzip" end))
+    {:ok, conn} = SSHClient.connect(@host, opts)
+
+    # The test daemon doesn't pass input to commands, so cat would wait for
+    # input until the timeout if the failed stream didn't close the channel.
+    assert {:error, reason} = SSHClient.exec(conn, "cat", stdin: bad, timeout: 5_000)
+    refute reason == :timeout
+  end
+
   test "sends non-ASCII arguments intact", %{opts: opts} do
     {:ok, conn} = SSHClient.connect(@host, opts)
 
@@ -307,6 +317,33 @@ defmodule SSHClientTest do
         :go_silent ->
           Process.sleep(:infinity)
       end
+    end
+  end
+
+  describe "streaming stdin" do
+    defmodule FakeSSH do
+      def send(test, :channel, chunk, :infinity), do: notify(test, {:chunk, chunk})
+      def send_eof(test, :channel), do: notify(test, :eof)
+      def close(test, :channel), do: notify(test, :closed)
+
+      defp notify(test, message) do
+        Kernel.send(test, message)
+        :ok
+      end
+    end
+
+    test "sends every chunk, then EOF" do
+      SSHClient.stream_stdin(self(), :channel, ["a", "b"], FakeSSH)
+      assert_received {:chunk, "a"}
+      assert_received {:chunk, "b"}
+      assert_received :eof
+    end
+
+    test "closes the channel if the stream fails" do
+      bad = Stream.map([1], fn _ -> raise "corrupt gzip" end)
+      assert {:error, _} = SSHClient.stream_stdin(self(), :channel, bad, FakeSSH)
+      assert_received :closed
+      refute_received :eof
     end
   end
 end

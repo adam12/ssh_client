@@ -27,9 +27,10 @@ defmodule SSHClient.FakeTest do
     assert_received {:stdout, "1 day"}
 
     assert {:ok, %{stdout: "hi"}} = Fake.exec(conn, Shell.command(["cat"]), stdin: "hi")
+    assert {:ok, %{stdout: "hi"}} = Fake.exec(conn, Shell.command(["cat"]), stdin: ["h", "i"])
     assert {:ok, %{status: 2, stderr: "broken"}} = Fake.exec(conn, Shell.command(["bad"]))
     assert {:error, {:unscripted_command, "'ls'"}} = Fake.exec(conn, Shell.command(["ls"]))
-    assert Fake.commands("a.test") == ["'uptime'", "'cat'", "'bad'", "'ls'"]
+    assert Fake.commands("a.test") == ["'uptime'", "'cat'", "'cat'", "'bad'", "'ls'"]
   end
 
   test "an unreachable host drops its connections and refuses new ones" do

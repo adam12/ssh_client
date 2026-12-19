@@ -51,7 +51,10 @@ defmodule SSHClient.Transport do
     * `:collect` - `false` to not keep stdout (stream it via `:on_output`
       instead), for large output. Default `true`.
     * `:stdin` - binary written to the command's standard input (then EOF).
-      Use this for secrets, which must never appear in a command line.
+      Use this for secrets, which must never appear in a command line. Or
+      an enumerable of binaries (say, a file stream) for large input: it is
+      sent chunk by chunk while output is read, so neither side blocks. If
+      the enumerable raises, the channel is closed and the command stopped.
   """
   @callback exec(pid(), command :: String.t(), keyword()) :: {:ok, result()} | {:error, term()}
 

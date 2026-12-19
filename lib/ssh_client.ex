@@ -169,9 +169,45 @@ defmodule SSHClient do
     end
   end
 
-  defp send_stdin(conn, channel, stdin, timeout) do
+  defp send_stdin(conn, channel, stdin, timeout) when is_binary(stdin) or is_nil(stdin) do
     with :ok <- if(stdin, do: :ssh_connection.send(conn, channel, stdin, timeout), else: :ok) do
       :ssh_connection.send_eof(conn, channel)
+    end
+  end
+
+  # A stream is sent from its own process while `collect/4` reads output:
+  # sending blocks when the remote window is full, and the remote command
+  # may stop reading until its output is read. The sender dies with the
+  # caller, and stops if the channel closes.
+  defp send_stdin(conn, channel, stream, _timeout) do
+    spawn_link(fn -> stream_stdin(conn, channel, stream) end)
+    :ok
+  end
+
+  @doc false
+  # If the stream fails (say, corrupt gzip), the channel is closed, so the
+  # remote command is stopped instead of waiting for input forever. `ssh`
+  # supplies the `:ssh_connection` functions, replaceable in tests.
+  def stream_stdin(conn, channel, stream, ssh \\ :ssh_connection) do
+    result =
+      try do
+        Enum.reduce_while(stream, :ok, fn chunk, :ok ->
+          case ssh.send(conn, channel, chunk, :infinity) do
+            :ok -> {:cont, :ok}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+      rescue
+        e -> {:error, e}
+      end
+
+    case result do
+      :ok ->
+        ssh.send_eof(conn, channel)
+
+      error ->
+        ssh.close(conn, channel)
+        error
     end
   end
 

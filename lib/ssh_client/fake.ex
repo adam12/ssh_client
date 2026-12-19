@@ -115,7 +115,7 @@ defmodule SSHClient.Fake do
     with {:ok, host} <- host_of(pid) do
       record(:ran, host, command)
 
-      case scripted(host, command) || handled(host, command, opts[:stdin]) do
+      case scripted(host, command) || handled(host, command, read_stdin(opts[:stdin])) do
         nil ->
           {:error, {:unscripted_command, command}}
 
@@ -145,6 +145,9 @@ defmodule SSHClient.Fake do
       [] -> nil
     end
   end
+
+  defp read_stdin(stdin) when is_binary(stdin) or is_nil(stdin), do: stdin
+  defp read_stdin(stream), do: stream |> Enum.to_list() |> IO.iodata_to_binary()
 
   defp handled(host, command, stdin) do
     with [{_, fun}] <- :ets.lookup(@table, {:handler, host}) do
