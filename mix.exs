@@ -2,7 +2,7 @@ defmodule SSHClient.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/adam12/ssh_client"
-  @version "2026.12.1"
+  @version "2026.12.2"
 
   def project do
     [

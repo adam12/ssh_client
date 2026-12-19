@@ -3,7 +3,7 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and versions follow [calendar versioning](https://calver.org/) as `YYYY.M.MICRO`.
 
-## unreleased
+## 2026.12.2 (2026-12-19)
 
 - `exec/3` takes `:idle_timeout`, which gives up after that long without
   output, for long commands that print progress.
