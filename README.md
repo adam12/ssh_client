@@ -15,10 +15,10 @@ SSHClient does not pool, cache or reconnect connections.
 
 ## Installation
 
-SSHClient isn't on Hex yet. Until it is, use a path or Git dependency:
+Add `ssh_client` to your dependencies in `mix.exs`:
 
 ```elixir
-{:ssh_client, path: "../ssh_client"}
+{:ssh_client, "~> 2026.12"}
 ```
 
 ## Usage
