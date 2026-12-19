@@ -193,9 +193,13 @@ defmodule SSHClientTest do
              SSHClient.connect(@host, Keyword.put(opts, :host_key, "not a key"))
   end
 
-  test "raises on an unknown option", %{opts: opts} do
-    assert_raise ArgumentError, ~r/hostkey/, fn ->
-      SSHClient.connect(@host, Keyword.put(opts, :hostkey, :any))
+  test "raises on an unknown or missing option without printing the key", %{opts: opts} do
+    opts = Keyword.put(opts, :key, {:pem, "PRIVATE KEY CONTENTS"})
+
+    for bad <- [Keyword.put(opts, :hostkey, :any), Keyword.delete(opts, :user)] do
+      error = assert_raise ArgumentError, fn -> SSHClient.connect(@host, bad) end
+      assert Exception.message(error) =~ ~r/hostkey|:user/
+      refute Exception.message(error) =~ "PRIVATE KEY CONTENTS"
     end
   end
 

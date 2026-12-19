@@ -17,18 +17,9 @@ defmodule SSHClient do
   @doc "Opens a connection. See `c:SSHClient.Transport.connect/2`."
   @impl true
   def connect(host, opts) do
-    opts =
-      Keyword.validate!(opts, [
-        :user,
-        :host_key,
-        :key,
-        port: 22,
-        connect_timeout: @connect_timeout,
-        keepalive: @keepalive
-      ])
-
-    user = Keyword.fetch!(opts, :user)
-    key = Keyword.fetch!(opts, :key)
+    opts = validate!(opts)
+    user = opts[:user]
+    key = opts[:key]
 
     with {:ok, host_key} <- pinned_key(opts[:host_key]),
          {:ok, user_key} <- KeyCallback.load_private_key(key) do
@@ -49,6 +40,23 @@ defmodule SSHClient do
       keepalive = keepalive(opts[:keepalive])
       :ssh.connect(String.to_charlist(host), opts[:port], ssh_opts ++ keepalive)
     end
+  end
+
+  @connect_opts [:user, :host_key, :key, :port, :connect_timeout, :keepalive]
+
+  # Errors name keys only: Keyword.validate!/fetch! would print the values,
+  # which can include the private key.
+  defp validate!(opts) do
+    case Keyword.keys(opts) -- @connect_opts do
+      [] -> :ok
+      unknown -> raise ArgumentError, "unknown options #{inspect(unknown)}"
+    end
+
+    for required <- [:user, :key], not Keyword.has_key?(opts, required) do
+      raise ArgumentError, "missing required option #{inspect(required)}"
+    end
+
+    Keyword.merge([port: 22, connect_timeout: @connect_timeout, keepalive: @keepalive], opts)
   end
 
   defp pinned_key(:any), do: {:ok, :any}
