@@ -216,9 +216,18 @@ defmodule SSHClient do
     end
   end
 
+  # A quick command can end, and the server close the channel, before stdin
+  # or EOF goes out. Its output and exit status have already arrived, so
+  # collect them rather than fail on the closed channel.
   defp send_stdin(conn, channel, stdin, timeout) when is_binary(stdin) or is_nil(stdin) do
-    with :ok <- if(stdin, do: :ssh_connection.send(conn, channel, stdin, timeout), else: :ok) do
-      :ssh_connection.send_eof(conn, channel)
+    result =
+      with :ok <- if(stdin, do: :ssh_connection.send(conn, channel, stdin, timeout), else: :ok) do
+        :ssh_connection.send_eof(conn, channel)
+      end
+
+    case result do
+      {:error, :closed} -> :ok
+      other -> other
     end
   end
 

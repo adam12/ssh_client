@@ -21,8 +21,14 @@ defmodule SSHClient.TestDaemon do
   Starts the server and writes the client key into `dir`. Returns its
   `:port`, the client's `:key_path`, and `:host_keys` (`:rsa` and
   `:ed25519`, as the OpenSSH lines to pin).
+
+  Pass `exec: fun` to answer each command (a binary) with `fun.(command)`,
+  `{:ok, output}` or `{:error, output}`, instead of running it. The answer
+  comes back at once, faster than any real command.
   """
-  def start!(dir) do
+  def start!(dir, opts \\ []) do
+    exec = Keyword.get(opts, :exec, &run/1)
+
     {:ok, _} = Application.ensure_all_started(:ssh)
 
     rsa = :public_key.generate_key({:rsa, 2048, 65_537})
@@ -35,7 +41,7 @@ defmodule SSHClient.TestDaemon do
       :ssh.daemon({127, 0, 0, 1}, 0,
         key_cb: {__MODULE__, rsa: rsa, ed25519: ed25519, client_pub: client_pub},
         auth_methods: ~c"publickey",
-        exec: {:direct, &run/1}
+        exec: {:direct, &exec.(:erlang.list_to_binary(&1))}
       )
 
     {:ok, info} = :ssh.daemon_info(ref)
@@ -54,10 +60,10 @@ defmodule SSHClient.TestDaemon do
   @doc "Stops the server and its connections."
   def stop(%{ref: ref}), do: :ssh.stop_daemon(ref)
 
-  # The command arrives as a list of bytes, not of code points.
+  # The command arrives as a list of bytes, not of code points, and is
+  # converted before it gets here.
   defp run(command) do
-    {out, status} =
-      System.cmd("sh", ["-c", :erlang.list_to_binary(command)], stderr_to_stdout: true)
+    {out, status} = System.cmd("sh", ["-c", command], stderr_to_stdout: true)
 
     if status == 0, do: {:ok, out}, else: {:error, out}
   end

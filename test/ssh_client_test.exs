@@ -268,6 +268,33 @@ defmodule SSHClientTest do
     refute reason == :timeout
   end
 
+  # The server can run a quick command and close the channel before stdin
+  # and EOF are sent. The output and exit status already arrived, so the
+  # failed send mustn't lose them.
+  test "keeps the result of a command that ends before its stdin is sent", %{
+    opts: opts,
+    tmp_dir: dir
+  } do
+    instant_dir = Path.join(dir, "instant")
+    File.mkdir_p!(instant_dir)
+    instant = TestDaemon.start!(instant_dir, exec: fn _ -> {:ok, "ok"} end)
+    on_exit(fn -> TestDaemon.stop(instant) end)
+
+    {:ok, conn} =
+      SSHClient.connect(
+        @host,
+        Keyword.merge(opts,
+          port: instant.port,
+          host_key: instant.host_keys.ed25519,
+          key: {:path, instant.key_path}
+        )
+      )
+
+    for stdin <- ["", "ignored", nil], _ <- 1..100 do
+      assert {:ok, %{status: 0, stdout: "ok"}} = SSHClient.exec(conn, "anything", stdin: stdin)
+    end
+  end
+
   test "sends non-ASCII arguments intact", %{opts: opts} do
     {:ok, conn} = SSHClient.connect(@host, opts)
 
