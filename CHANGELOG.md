@@ -3,7 +3,7 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and versions follow [calendar versioning](https://calver.org/) as `YYYY.M.MICRO`.
 
-## unreleased
+## 2026.12.3 (2026-12-31)
 
 - `exec/3` keeps the output and exit status of a command that ends before its
   stdin or EOF is sent, instead of returning `{:error, :closed}`.
